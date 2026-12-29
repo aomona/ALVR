@@ -20,7 +20,6 @@ use alvr_session::{
     ClientsideFoveationConfig, ClientsideFoveationMode, ClientsidePostProcessingConfig, CodecType,
     MediacodecProperty, PassthroughMode, UpscalingConfig,
 };
-use alvr_system_info::Platform;
 use openxr as xr;
 use std::{
     ptr,
@@ -181,11 +180,10 @@ impl StreamContext {
             ],
             format,
             config.foveated_encoding_config,
-            !((core_ctx.platform().is_pico()
-                || (core_ctx.platform() == Platform::SamsungGalaxyXR))
+            !((core_ctx.platform().is_pico() || core_ctx.platform().is_android_xr())
                 && config.enable_hdr),
             // TODO: Find a driver heuristic for the limited range bug instead?
-            core_ctx.platform() != Platform::SamsungGalaxyXR && !config.enable_hdr,
+            !core_ctx.platform().is_android_xr() && !config.enable_hdr,
             config.encoding_gamma,
             config.upscaling.clone(),
         );

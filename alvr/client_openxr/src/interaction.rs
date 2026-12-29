@@ -90,6 +90,19 @@ fn check_ext_object<T>(name: &str, result: xr::Result<T>) -> Option<T> {
     }
 }
 
+fn create_hand_trackers(xr_session: &xr::Session<xr::OpenGlEs>) -> [Option<xr::HandTracker>; 2] {
+    [
+        check_ext_object(
+            "HandTracker (left)",
+            xr_session.create_hand_tracker(xr::Hand::LEFT),
+        ),
+        check_ext_object(
+            "HandTracker (right)",
+            xr_session.create_hand_tracker(xr::Hand::RIGHT),
+        ),
+    ]
+}
+
 pub enum ButtonAction {
     Binary(xr::Action<bool>),
     Scalar(xr::Action<f32>),
@@ -382,14 +395,7 @@ impl InteractionContext {
                 .unwrap()
         });
 
-        let left_hand_tracker = check_ext_object(
-            "HandTracker (left)",
-            xr_session.create_hand_tracker(xr::Hand::LEFT),
-        );
-        let right_hand_tracker = check_ext_object(
-            "HandTracker (right)",
-            xr_session.create_hand_tracker(xr::Hand::RIGHT),
-        );
+        let [left_hand_tracker, right_hand_tracker] = create_hand_trackers(&xr_session);
 
         let eyes_combined =
             if extra_extensions::supports_eye_gaze_interaction(&xr_session, xr_system) {
@@ -485,6 +491,21 @@ impl InteractionContext {
                 face_expressions_tracker,
             },
             body_source: None,
+        }
+    }
+
+    /// Hand trackers created before the user grants the hand tracking permission are unusable, so
+    /// this must be called once the permission is granted.
+    #[cfg_attr(not(target_os = "android"), expect(dead_code))]
+    pub fn recreate_hand_trackers(&mut self) {
+        // Destroy the old trackers first, to avoid having two trackers for the same hand
+        for hand in &mut self.hands_interaction {
+            hand.skeleton_tracker = None;
+        }
+
+        let trackers = create_hand_trackers(&self.xr_session);
+        for (hand, tracker) in self.hands_interaction.iter_mut().zip(trackers) {
+            hand.skeleton_tracker = tracker;
         }
     }
 
@@ -878,7 +899,13 @@ pub fn get_hand_data(
             .locate_hand_joints(tracker, xr_now)
             .ok()
             .flatten()
-    {
+        // Android XR: ignore active hands with undefined poses, they would snap to the origin
+        && (!platform.is_android_xr()
+            || joint_locations.iter().all(|joint| {
+                joint.location_flags.contains(
+                    SpaceLocationFlags::ORIENTATION_VALID | SpaceLocationFlags::POSITION_VALID,
+                )
+            })) {
         if joint_locations[0]
             .location_flags
             .contains(xr::SpaceLocationFlags::ORIENTATION_VALID)

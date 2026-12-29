@@ -25,6 +25,8 @@ use interaction::{InteractionContext, InteractionSourcesConfig};
 use lobby::Lobby;
 use openxr as xr;
 use passthrough::PassthroughLayer;
+#[cfg(target_os = "android")]
+use std::time::Instant;
 use std::{ffi::CStr, path::Path, rc::Rc, sync::Arc, thread, time::Duration};
 use stream::StreamContext;
 
@@ -137,6 +139,32 @@ fn default_view() -> xr::View {
             angle_down: -1.0,
         },
     }
+}
+
+// Android XR has no passthrough layer extension, passthrough is selected with the blend mode.
+// Optical see-through displays may not support OPAQUE at all.
+fn select_blend_mode(
+    supported_modes: &[xr::EnvironmentBlendMode],
+    blend_with_environment: bool,
+) -> xr::EnvironmentBlendMode {
+    let preferred_modes = if blend_with_environment {
+        [
+            xr::EnvironmentBlendMode::ALPHA_BLEND,
+            xr::EnvironmentBlendMode::ADDITIVE,
+            xr::EnvironmentBlendMode::OPAQUE,
+        ]
+    } else {
+        [
+            xr::EnvironmentBlendMode::OPAQUE,
+            xr::EnvironmentBlendMode::ALPHA_BLEND,
+            xr::EnvironmentBlendMode::ADDITIVE,
+        ]
+    };
+
+    preferred_modes
+        .into_iter()
+        .find(|mode| supported_modes.contains(mode))
+        .unwrap_or(xr::EnvironmentBlendMode::OPAQUE)
 }
 
 // This exists to circumvent dead-code analysis
@@ -302,6 +330,11 @@ pub fn entry_point() {
             .unwrap();
         assert_eq!(views_config.len(), 2);
 
+        let blend_modes = xr_instance
+            .enumerate_environment_blend_modes(xr_system, xr::ViewConfigurationType::PRIMARY_STEREO)
+            .unwrap_or_default();
+        info!("OpenXR environment blend modes: {blend_modes:?}");
+
         let default_view_resolution = UVec2::new(
             views_config[0].recommended_image_rect_width,
             views_config[0].recommended_image_rect_height,
@@ -363,9 +396,23 @@ pub fn entry_point() {
                     }
                 }
 
+                if platform.is_android_xr() {
+                    permissions.push(alvr_system_info::ANDROID_XR_HAND_TRACKING_PERMISSION);
+                }
+
                 permissions
             }
         };
+
+        // The permission request is asynchronous: if the permission is not already granted, the hand
+        // trackers need to be created again after the user accepts it.
+        #[cfg(target_os = "android")]
+        let mut waiting_hand_tracking_permission = platform.is_android_xr()
+            && !alvr_system_info::has_permission(
+                alvr_system_info::ANDROID_XR_HAND_TRACKING_PERMISSION,
+            );
+        #[cfg(target_os = "android")]
+        let mut last_permission_check = Instant::now();
 
         let core_context = Arc::new(ClientCoreContext::new(capabilities, permissions));
 
@@ -477,6 +524,21 @@ pub fn entry_point() {
                         core_context.send_proximity_state(event.is_user_present());
                     }
                     _ => (),
+                }
+            }
+
+            #[cfg(target_os = "android")]
+            if waiting_hand_tracking_permission
+                && last_permission_check.elapsed() > Duration::from_secs(1)
+            {
+                last_permission_check = Instant::now();
+
+                if alvr_system_info::has_permission(
+                    alvr_system_info::ANDROID_XR_HAND_TRACKING_PERMISSION,
+                ) {
+                    info!("Hand tracking permission granted, creating hand trackers");
+                    interaction_context.write().recreate_hand_trackers();
+                    waiting_hand_tracking_permission = false;
                 }
             }
 
@@ -593,13 +655,18 @@ pub fn entry_point() {
 
             xr_frame_stream.begin().unwrap();
 
+            let blend_mode = if platform.is_android_xr() {
+                let blend_with_environment = stream_context
+                    .as_ref()
+                    .is_none_or(|stream| stream.uses_passthrough());
+                select_blend_mode(&blend_modes, blend_with_environment)
+            } else {
+                xr::EnvironmentBlendMode::OPAQUE
+            };
+
             if !frame_state.should_render {
                 xr_frame_stream
-                    .end(
-                        frame_state.predicted_display_time,
-                        xr::EnvironmentBlendMode::OPAQUE,
-                        &[],
-                    )
+                    .end(frame_state.predicted_display_time, blend_mode, &[])
                     .unwrap();
 
                 continue;
@@ -620,11 +687,7 @@ pub fn entry_point() {
                 };
 
             graphics_context.make_current();
-            let res = xr_frame_stream.end(
-                to_xr_time(display_time),
-                xr::EnvironmentBlendMode::OPAQUE,
-                layers,
-            );
+            let res = xr_frame_stream.end(to_xr_time(display_time), blend_mode, layers);
 
             if let Err(e) = res {
                 let time = to_xr_time(display_time);
@@ -632,11 +695,7 @@ pub fn entry_point() {
 
                 if !platform.is_vive() {
                     xr_frame_stream
-                        .end(
-                            frame_state.predicted_display_time,
-                            xr::EnvironmentBlendMode::OPAQUE,
-                            &[],
-                        )
+                        .end(frame_state.predicted_display_time, blend_mode, &[])
                         .unwrap();
                 }
             }

@@ -14,6 +14,7 @@ use std::{
 };
 
 pub const MICROPHONE_PERMISSION: &str = "android.permission.RECORD_AUDIO";
+pub const ANDROID_XR_HAND_TRACKING_PERMISSION: &str = "android.permission.HAND_TRACKING";
 
 pub fn vm() -> JavaVM {
     unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }
@@ -31,6 +32,23 @@ fn get_api_level() -> i32 {
             jni_sig!("I"),
         )?
         .i()
+    })
+    .unwrap()
+}
+
+pub fn has_permission(permission: &str) -> bool {
+    vm().attach_current_thread(|env| {
+        let permission = env.new_string(permission)?;
+        let permission_status = env
+            .call_method(
+                unsafe { JObject::global_kind_from_raw(context()) },
+                jni_str!("checkSelfPermission"),
+                jni_sig!("(Ljava/lang/String;)I"),
+                &[(&permission).into()],
+            )?
+            .i()?;
+
+        JniResult::Ok(permission_status == 0)
     })
     .unwrap()
 }

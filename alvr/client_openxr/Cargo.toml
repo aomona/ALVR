@@ -204,6 +204,8 @@ name = "com.yvr.intent.category.VR"
 value = "vr_only"
 
 # Android XR
+[[package.metadata.android.uses_permission]]
+name = "android.permission.HAND_TRACKING"
 [[package.metadata.android.uses_feature]]
 name = "android.software.xr.api.spatial"
 required = true
